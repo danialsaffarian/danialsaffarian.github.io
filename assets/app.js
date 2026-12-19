@@ -788,7 +788,12 @@ paginationEl.addEventListener('click', e => {
   renderProducts(currentCat);
   grid.scrollIntoView({ behavior: 'smooth', block: 'start' });
 });
-fetchProducts().then(() => { openRouteFromPath(); openProductFromHash(); });
+fetchProducts().then(() => {
+  const row = document.getElementById('filterRow');
+  row.dataset.ready = '1';
+  if(row.dataset.pending && products.length) enterCategoryFocus(row.dataset.pending);
+  else { openRouteFromPath(); openProductFromHash(); }
+});
 
 const scrollRevealObserver = new IntersectionObserver((entries) => {
   entries.forEach(entry => {
