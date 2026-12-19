@@ -108,6 +108,7 @@ async function fetchProducts(){
     imageUrl: p.image_url ? viaRelay(p.image_url.split(/[,،]/).map(s => s.trim()).filter(Boolean)[0]) || null : null,
     images: p.image_url ? p.image_url.split(/[,،]/).map(s => s.trim()).filter(Boolean).map(viaRelay) : [],
     thumbs: p.image_url ? p.image_url.split(/[,،]/).map(s => s.trim()).filter(Boolean).map(thumbUrl) : [],
+    variantImages: p.variant_images || {},
     variants: p.variants ? p.variants.split(/[,،]/).map(v => v.trim()).filter(Boolean).map(v => {
       const parts = v.split(':');
       const name = parts[0].trim();
@@ -236,6 +237,7 @@ function thumbUrl(url){ url = viaRelay(url); return typeof url === 'string' && u
 function thumbFallback(img){ if(img.src.includes(IMG_THUMB)) img.src = img.src.replace(IMG_THUMB, IMG_FULL); }
 
 let wishBurstId = null;
+const cardChoices = new Map();
 function productCardHtml(p){
   const soldOut = p.stock === 0;
   const lowStock = !soldOut && p.stock <= LOW_STOCK_THRESHOLD;
@@ -252,13 +254,13 @@ function productCardHtml(p){
     + `<div class="badge-col badge-right">${heartBtn}</div>`
     + (rightBadges ? `<div class="badge-col badge-right badge-bottom">${rightBadges}</div>` : '');
   const hasVariants = p.variants && p.variants.length > 0;
-  const firstVariant = hasVariants ? p.variants[0] : null;
+  const firstVariant = hasVariants ? (p.variants.find(v => v.name === cardChoices.get(p.id)) || p.variants[0]) : null;
   const firstAvailable = hasVariants && firstVariant.available;
   const firstStatus = hasVariants ? variantStatusHtml(firstVariant) : { text: '', cls: '' };
   const priceHtmlStr = priceHtml(p, firstVariant, 'card-price');
   const variantSelect = hasVariants ? `
       <select class="variant-select" ${soldOut?'disabled':''} onchange="onVariantChange(${p.id}, this)">
-        ${p.variants.map(v => `<option value="${escapeHtml(v.name)}">${escapeHtml(variantOptionLabel(v))}</option>`).join('')}
+        ${p.variants.map(v => `<option value="${escapeHtml(v.name)}" ${v === firstVariant ? 'selected' : ''}>${escapeHtml(variantOptionLabel(v))}</option>`).join('')}
       </select>
       <p class="variant-status ${firstStatus.cls}" style="display:${firstStatus.text ? 'block' : 'none'};">${firstStatus.text}</p>` : '';
   const buyDisabled = soldOut || (hasVariants && !firstAvailable);
@@ -289,7 +291,14 @@ function productCardHtml(p){
   </div>`;
 }
 
-function onVariantChange(productId, el){
+// Resolve against the live gallery so reordering or removing a photo is safe.
+function variantImageIndex(p, variant){
+  const url = p.variantImages?.[variant?.name];
+  if(typeof url !== 'string') return 0;
+  return Math.max(0, p.images.indexOf(viaRelay(url)));
+}
+
+function onVariantChange(productId, el, sync = true){
   const p = products.find(p => p.id === productId);
   const card = el && el.closest('.card');
   if(!p || !p.variants || !card) return;
@@ -299,6 +308,16 @@ function onVariantChange(productId, el){
   const priceEl = card.querySelector('.card-price');
   const chosen = p.variants.find(v => v.name === sel.value);
   if(!chosen) return;
+  if(sync){
+    cardChoices.set(productId, chosen.name);
+    if(p.images.length > 1) setCardImage(productId, variantImageIndex(p, chosen));
+    document.querySelectorAll(`.card[data-id="${productId}"] .variant-select`).forEach(other => {
+      if(other.value !== chosen.name){
+        other.value = chosen.name;
+        onVariantChange(productId, other, false);
+      }
+    });
+  }
   const status = variantStatusHtml(chosen);
   statusEl.textContent = status.text;
   statusEl.className = 'variant-status' + (status.cls ? ' ' + status.cls : '');
@@ -318,8 +337,11 @@ function preloadProductImages(productId){
   if(p) preloadImages(p.images);
 }
 function swapImageSrc(img, url){
-  if(img.getAttribute('src') === url) return;
   img.dataset.want = url;
+  if(img.getAttribute('src') === url){
+    img.parentElement?.classList.remove('img-loading');
+    return;
+  }
   const box = img.parentElement;
   const loader = new Image();
   const done = () => {
@@ -386,7 +408,7 @@ function detailBadgeHtml(p, soldOut, lowStock, onSale, discountPct){
   return (leftBadges ? `<div class="badge-col badge-left">${leftBadges}</div>` : '') + (rightBadges ? `<div class="badge-col badge-right badge-bottom">${rightBadges}</div>` : '');
 }
 
-function renderProductDetail(){
+function renderProductDetail(selected){
   const p = currentDetailProduct;
   if(!p) return;
   const soldOut = p.stock === 0;
@@ -399,20 +421,20 @@ function renderProductDetail(){
   const hasImages = images.length > 0;
   const hasMultiImages = images.length > 1;
   const hasVariants = p.variants && p.variants.length > 0;
-  const firstVariant = hasVariants ? p.variants[0] : null;
+  const firstVariant = hasVariants ? (selected || p.variants[0]) : null;
   const firstAvailable = hasVariants && firstVariant.available;
   const firstStatus = hasVariants ? variantStatusHtml(firstVariant) : { text: '', cls: '' };
   const priceHtmlStr = priceHtml(p, firstVariant, 'detail-price', 'detail-price-el');
   const variantSelect = hasVariants ? `
       <select class="variant-select" id="detail-variant-select" ${soldOut?'disabled':''} onchange="onDetailVariantChange()">
-        ${p.variants.map(v => `<option value="${escapeHtml(v.name)}">${escapeHtml(variantOptionLabel(v))}</option>`).join('')}
+        ${p.variants.map(v => `<option value="${escapeHtml(v.name)}" ${v === firstVariant ? 'selected' : ''}>${escapeHtml(variantOptionLabel(v))}</option>`).join('')}
       </select>
       <p class="variant-status ${firstStatus.cls}" id="detail-variant-status" style="display:${firstStatus.text ? 'block' : 'none'};">${firstStatus.text}</p>` : '';
   const buyDisabled = soldOut || (hasVariants && !firstAvailable);
 
   const variantChips = hasVariants ? `<div class="pd-variants" role="radiogroup" aria-label="انتخاب مدل">
       <div class="pd-label">انتخاب رنگ / مدل</div>
-      <div class="pd-chips">${p.variants.map((v, i) => `<button type="button" class="pd-chip${i === 0 ? ' on' : ''}${v.available ? '' : ' off'}" data-v="${escapeHtml(v.name)}" onclick="pickDetailVariant(this)">${escapeHtml(v.name)}</button>`).join('')}</div>
+      <div class="pd-chips">${p.variants.map((v, i) => `<button type="button" class="pd-chip${v === firstVariant ? ' on' : ''}${v.available ? '' : ' off'}" data-v="${escapeHtml(v.name)}" onclick="pickDetailVariant(this)">${escapeHtml(v.name)}</button>`).join('')}</div>
     </div>` : '';
   const wishActive = wishlistIds.has(p.id);
   document.getElementById('pdHeadTitle').textContent = p.name;
@@ -591,13 +613,14 @@ async function submitReview(productId){
   loadProductReviews(productId);
 }
 
-function openProductDetail(id){
+function openProductDetail(id, choice){
   const p = products.find(p => p.id === id);
   if(!p) return;
   currentDetailProduct = p;
-  detailImageIndex = 0;
+  const selected = p.variants?.find(v => v.name === choice) || p.variants?.[0];
+  detailImageIndex = variantImageIndex(p, selected);
   preloadImages(p.images);
-  renderProductDetail();
+  renderProductDetail(selected);
   loadProductReviews(id);
   productPage.classList.add('open');
   productPage.scrollTop = 0;
@@ -668,6 +691,7 @@ function onDetailVariantChange(){
   const priceEl = document.getElementById('detail-price-el');
   const chosen = p.variants.find(v => v.name === sel.value);
   if(!chosen) return;
+  if(p.images.length > 1) setDetailImage(variantImageIndex(p, chosen));
   const status = variantStatusHtml(chosen);
   statusEl.textContent = status.text;
   statusEl.className = 'variant-status' + (status.cls ? ' ' + status.cls : '');
@@ -704,7 +728,7 @@ document.addEventListener('click', e => {
   const card = e.target.closest('.product-grid .card');
   if(!card) return;
   const id = parseInt(card.dataset.id, 10);
-  if(!isNaN(id)) openProductDetail(id);
+  if(!isNaN(id)) openProductDetail(id, card.querySelector('.variant-select')?.value);
 });
 
 
@@ -3200,12 +3224,31 @@ function admVarsFromRows(){
   admHints();
 }
 function admRenderVars(list){ document.getElementById('apfVars').innerHTML = list.map(admVarRow).join(''); }
+function variantPhotoOptions(selected){
+  return '<option value="">عکس اصلی</option>' + getAdminProdImages().map((url,i) =>
+    `<option value="${escapeHtml(url)}" ${url === selected ? 'selected' : ''}>عکس ${toFa(i+1)}</option>`).join('');
+}
+function refreshVariantPhotos(){
+  document.querySelectorAll('#apfVars [data-k=photo]').forEach(sel => {
+    sel.innerHTML = variantPhotoOptions(sel.value);
+  });
+}
+function readVariantImages(){
+  const entries = [...document.querySelectorAll('#apfVars .apf-var')].map(row => [
+    row.querySelector('[data-k=name]').value.replace(/[,،:]/g, ' ').trim(),
+    row.querySelector('[data-k=photo]').value
+  ]);
+  return Object.fromEntries(entries.filter(([name,url]) => name && url));
+}
 function admVarRow(v){
   return `<div class="apf-var">
       <input data-k="name" placeholder="رنگ یا مدل" value="${escapeHtml(v.name)}">
       <input data-k="qty" inputmode="numeric" placeholder="تعداد" value="${escapeHtml(v.qty)}">
       <input data-k="price" inputmode="numeric" placeholder="قیمت جدا" value="${escapeHtml(v.price)}">
       <button type="button" aria-label="حذف این رنگ" onclick="this.parentNode.remove(); admVarsFromRows();">×</button>
+      <label style="grid-column:1/-1;font-size:13px">عکس این رنگ یا مدل
+        <select data-k="photo" style="font:inherit;padding:5px;border-radius:8px">${variantPhotoOptions(v.photo)}</select>
+      </label>
     </div>`;
 }
 function admHints(){
@@ -3221,12 +3264,12 @@ function admHints(){
   el.innerHTML = vars.length && sum !== stock
     ? `جمع رنگ‌ها ${toFa(sum)} تاست <button type="button" onclick="document.getElementById('adminProdStock').value=${sum}; admHints();">همین رو بذار</button>` : '';
 }
-function admFormSync(title){
+function admFormSync(title, photos = {}){
   document.getElementById('apfTitle').textContent = title;
   const sel = document.getElementById('adminProdCat');
   document.getElementById('apfCats').innerHTML = [...sel.options].map(o =>
     `<button type="button" class="${o.value === sel.value ? 'on' : ''}" onclick="document.getElementById('adminProdCat').value='${o.value}'; [...this.parentNode.children].forEach(b => b.classList.toggle('on', b === this));">${o.textContent}</button>`).join('');
-  admRenderVars(admParseVars(document.getElementById('adminProdVariants').value));
+  admRenderVars(admParseVars(document.getElementById('adminProdVariants').value).map(v => ({...v, photo: photos[v.name]})));
   admHints();
 }
 document.getElementById('apfVars').addEventListener('input', admVarsFromRows);
@@ -3241,13 +3284,14 @@ document.getElementById('apfAddVar').addEventListener('click', () => {
 let adminPendingUploads = [];
 
 function getAdminProdImages(){
-  return document.getElementById('adminProdImage').value.split(',').map(s => s.trim()).filter(Boolean);
+  return document.getElementById('adminProdImage').value.split(/[,،]/).map(s => s.trim()).filter(Boolean);
 }
 function setAdminProdImages(arr){
   document.getElementById('adminProdImage').value = arr.join(',');
   renderAdminProdImagePreview();
 }
 function renderAdminProdImagePreview(){
+  refreshVariantPhotos();
   const imgs = getAdminProdImages();
   // order matters: the first photo is the cover on the store; the arrows move a photo one place, the star makes it the cover
   const doneHtml = imgs.map((url, i) => `
@@ -3478,7 +3522,7 @@ async function editAdminProduct(id){
   document.getElementById('adminProdSaleStart').value = toLocalInputValue(p.sale_starts_at);
   document.getElementById('adminProdSaleEnd').value = toLocalInputValue(p.sale_ends_at);
   renderAdminProdImagePreview();
-  admFormSync('ویرایش: ' + (p.name || ''));
+  admFormSync('ویرایش: ' + (p.name || ''), p.variant_images || {});
   document.getElementById('adminProductForm').style.display = 'block';
   document.getElementById('adminProductForm').scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
@@ -3526,6 +3570,7 @@ document.getElementById('adminProdSaveBtn').addEventListener('click', async () =
     stock,
     image_url: imageUrl || null,
     variants: variants || null,
+    variant_images: readVariantImages(),
     description: description || null,
     is_new: isNew,
     sale_starts_at: saleStartRaw ? new Date(saleStartRaw).toISOString() : null,
